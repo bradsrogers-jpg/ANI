@@ -36,13 +36,13 @@ function updateControls(){
   $("cancel-image").hidden=!state.imagePending;
   $("reset-look").hidden=state.imagePending;
   $("reset-look").disabled=queued||referenceBusy||settingsBusy||!state.reference;
-  $("send").disabled=chatBusy||settingsBusy||!state.aiConfigured||state.usage?.chat.used>=state.usage?.chat.limit;
+  $("send").disabled=chatBusy||settingsBusy||!state.aiConfigured;
   $("message").disabled=chatBusy;
   $("image-working").hidden=!imageBusy;$("typing").hidden=!chatBusy;
   $("reference-file").disabled=referenceBusy||queued||settingsBusy;
   $("save-settings").disabled=settingsBusy||chatBusy;
   $("clear-history").disabled=settingsBusy||chatBusy||queued||referenceBusy;
-  if(state.usage){$("image-count").textContent=state.usage.image.used+" images today";$("chat-count").textContent=state.usage.chat.used+" / "+state.usage.chat.limit+" messages today";}
+  if(state.usage){$("image-count").textContent=state.usage.image.used+" images today";$("chat-count").textContent=state.usage.chat.used+" / "+state.usage.chat.limit+" messages today"+(state.usage.chat.used>=state.usage.chat.limit?" · Resets at 00:00 UTC":"");}
   else {$("image-count").textContent="";$("chat-count").textContent="";}
   $("read-aloud").disabled=!synth||!state.messages.some(m=>m.role==="assistant");
 }

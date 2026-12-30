@@ -214,9 +214,15 @@ async function chat(request,env){
   ].join("\n");
   const messages=[{role:"system",content:system},...previous.map(r=>({role:r.role,content:bounded(r.content,1400)})),{role:"user",content:message}];
   let result;
-  try {result=await env.AI.run(env.ANI_CHAT_MODEL||CHAT_MODEL,{messages,max_tokens:950,temperature:0.65});}
+  const model=env.ANI_CHAT_MODEL||CHAT_MODEL;
+  const input={messages,max_tokens:950,temperature:0.65};
+  if(model===CHAT_MODEL)input.chat_template_kwargs={enable_thinking:false};
+  try {result=await env.AI.run(model,input);}
   catch(e){return aiFailure("Chat",e);}
-  const raw=result?.response||result?.choices?.[0]?.message?.content;
+  const choice=result?.choices?.[0];
+  if(choice?.finish_reason==="length")return fail("Chat reply was cut off. Please try a shorter message. Your saved conversation is unchanged.",502);
+  if(choice?.finish_reason==="content_filter")return fail("The chat provider declined this reply under its content rules.",422);
+  const raw=[result?.response,choice?.message?.content].find(value=>typeof value==="string"&&value.trim());
   if(typeof raw!=="string"||!raw.trim())return fail("Chat model returned no usable text. Please try again.",502);
   const parsed=parseReply(raw,oldMemory);
   await env.DB.batch([

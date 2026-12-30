@@ -21,6 +21,7 @@ const env={DB,ANI_PASSWORD:'a-long-test-password-123',ANI_SESSION_SECRET:'123456
     const image=form.get('input_image_0');assert.ok(image instanceof Blob);assert.deepEqual(new Uint8Array(await image.arrayBuffer()),new Uint8Array(Buffer.from(fixture.split(',')[1],'base64')));
     return {image:fixture.split(',')[1]};
   }
+  assert.equal(input.chat_template_kwargs.enable_thinking,false);
   chatCalls++;chatInputs.push(input.messages);return {response:JSON.stringify({reply:'Hi Brad!',memory:'The user likes red.',scene:'Same character in a red dress at a café.'})};
 }}};
 let authCookie='';
@@ -120,6 +121,12 @@ try{
   assert.equal(check(await requestHorde('bootstrap'),200).imagePending,false);
   assert.equal(submissions,3);assert.equal(checks,3);
 }finally{globalThis.fetch=actualFetch;}
+const simulateChat=choice=>req('chat',{message:'Hello'}, {envOverride:{...env,ANI_DAILY_CHAT_LIMIT:'10',AI:{run:async()=>({choices:[choice]})}}});
+assert.match(check(await simulateChat({finish_reason:'length',message:{content:'{"reply":"partial'}}),502).error,/cut off/);
+check(await simulateChat({finish_reason:'content_filter',message:{content:null}}),422);
+assert.equal(check(await req('bootstrap'),200).messages.length,0);
+const normal=check(await simulateChat({finish_reason:'stop',message:{content:'{"reply":"Hello again!"}'}}),200);
+assert.equal(normal.reply,'Hello again!');
 const logout=await req('logout',{});check(logout,200);assert.match(logout.cookie,/Max-Age=0/);
 authCookie='';check(await req('bootstrap'),401);
 check(await req('session',undefined,{envOverride:{}}),503);
