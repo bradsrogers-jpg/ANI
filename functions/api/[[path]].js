@@ -279,3 +279,4 @@ export async function onRequest({request,env}){
     if(/quota|rate.limit|neurons|429|resource limit/i.test(message))return fail("Cloudflare AI usage limit reached or model busy. Try again later.",429);
     return fail("Request could not be completed. Check the Cloudflare bindings, model availability and function logs.",502);
   }
+}
