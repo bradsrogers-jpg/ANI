@@ -216,7 +216,7 @@ async function image(request,env){
   const reference=await getState(env.DB,"reference"),bytes=referenceData(reference);
   if(!bytes)return fail("Upload Ani's permanent reference photo first.");
   if(!await reserve(env,"image"))return fail("Daily image limit reached. Try again tomorrow (UTC).",429);
-   const reference=await getState(env.DB,"reference"),bytes=referenceData(reference);
+  const reference=await getState(env.DB,"reference"),bytes=referenceData(reference);
   if(!bytes)return fail("Upload Ani's permanent reference photo first.");
   if(!await reserve(env,"image"))return fail("Daily image limit reached. Try again tomorrow (UTC).",429);
   const form=new FormData();
