@@ -1,0 +1,18 @@
+name = "ani"
+main = "./worker.js"
+compatibility_date = "2026-12-30"
+workers_dev = true
+keep_vars = true
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+run_worker_first = ["/api", "/api/*"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "animemory"
+database_id = "1114da4c-df73-4b8f-9d44-9347cb88f55b"
+
+[ai]
+binding = "AI"
