@@ -216,6 +216,9 @@ async function image(request,env){
   const reference=await getState(env.DB,"reference"),bytes=referenceData(reference);
   if(!bytes)return fail("Upload Ani's permanent reference photo first.");
   if(!await reserve(env,"image"))return fail("Daily image limit reached. Try again tomorrow (UTC).",429);
+  const reference=await getState(env.DB,"reference"),bytes=referenceData(reference);
+  if(!bytes)return fail("Upload Ani's permanent reference photo first.");
+  if(!await reserve(env,"image"))return fail("Daily image limit reached. Try again tomorrow (UTC).",429);
 // External free endpoint (Pollinations) - more permissive
   const prompt = encodeURIComponent(scene + ", high quality, detailed, same character");
   const url = `https://image.pollinations.ai/prompt/${prompt}?width=512&height=768&nologo=true&model=flux`;
