@@ -46,7 +46,12 @@
           <form id="scene-form">
             <label for="scene-prompt">What would you like to see?</label>
             <textarea id="scene-prompt" rows="2" maxlength="900" placeholder="A red dress, sitting in a cozy café at sunset…"></textarea>
-            <div class="form-actions"><button id="generate" class="primary" type="submit">Generate scene</button><button id="reset-look" class="secondary" type="button">Original</button></div>
+            <div id="horde-options" hidden>
+              <p class="muted">AI Horde is free but uses volunteer computers. Your reference and scene prompt leave ANI and may be accessible to the worker. Never upload private photos of real people.</p>
+              <label class="switch-label"><input id="horde-consent" type="checkbox"><span>My reference is a fictional adult. I agree to volunteer processing and the <a href="https://aihorde.net/terms/" target="_blank" rel="noopener noreferrer">AI Horde terms</a>.</span></label>
+              <label class="switch-label"><input id="horde-mature" type="checkbox"><span>Mark request as mature (fictional adults only)</span></label>
+            </div>
+            <div class="form-actions"><button id="generate" class="primary" type="submit">Generate scene</button><button id="reset-look" class="secondary" type="button">Original</button><button id="cancel-image" class="secondary" type="button" hidden>Cancel queued scene</button></div>
           </form>
           <p id="image-note" class="status-text" role="status"></p>
         </div>

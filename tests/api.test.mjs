@@ -13,7 +13,7 @@ class Statement {
 }
 const DB={prepare:sql=>new Statement(sql),async batch(statements){native.exec('BEGIN');try{const result=[];for(const s of statements)result.push(await s.run());native.exec('COMMIT');return result;}catch(e){native.exec('ROLLBACK');throw e;}}};
 let imageCalls=0, chatCalls=0,chatInputs=[];
-const env={DB,ANI_PASSWORD:'a-long-test-password-123',ANI_SESSION_SECRET:'1234567890123456789012345678901234567890',ANI_DAILY_CHAT_LIMIT:'2',ANI_DAILY_IMAGE_LIMIT:'2',AI:{async run(model,input){
+const env={DB,ANI_PASSWORD:'a-long-test-password-123',ANI_SESSION_SECRET:'1234567890123456789012345678901234567890',ANI_DAILY_CHAT_LIMIT:'2',ANI_DAILY_IMAGE_LIMIT:'2',ANI_IMAGE_PROVIDER:'cloudflare',AI:{async run(model,input){
   if(model.includes('flux')){
     imageCalls++;const form=await new Response(input.multipart.body,{headers:{'Content-Type':input.multipart.contentType}}).formData();
     assert.equal(form.get('width'),'512');assert.equal(form.get('height'),'768');assert.match(form.get('prompt'),/permanent identity reference/);
@@ -58,9 +58,51 @@ assert.equal(check(await req('bootstrap'),200).usage.image.used,10);
 check(await req('reset-scene',{}),200);assert.equal(check(await req('bootstrap'),200).reference,fixture);assert.equal(check(await req('bootstrap'),200).image,'');
 check(await req('clear',{confirm:'no'}),400);check(await req('clear',{confirm:'CLEAR'}),200);
 const cleared=check(await req('bootstrap'),200);assert.equal(cleared.memory,'');assert.equal(cleared.messages.length,0);assert.equal(cleared.reference,fixture);assert.equal(cleared.personality,'Casual');
+// Exercise the default AI Horde path without sending the reference or prompt to any real provider.
+const hordeEnv={...env,ANI_IMAGE_PROVIDER:undefined,AI:undefined};
+const jobId='12345678-1234-4234-8234-123456789abc';let submissions=0,checks=0,cancellations=0,completed=false,censored=false,failSubmit=false;
+const actualFetch=globalThis.fetch;
+globalThis.fetch=async(url,init)=>{
+  assert.equal(init.headers.apikey,'0000000000');assert.ok(init.headers['Client-Agent']);assert.equal(init.redirect,'error');
+  if(url==='https://aihorde.net/api/v2/generate/async'){
+    if(failSubmit)return Response.json({message:'busy'},{status:429});
+    const body=JSON.parse(init.body);submissions++;
+    assert.equal(body.source_image,fixture.split(',')[1]);assert.equal(body.source_processing,'img2img');assert.equal(body.params.n,1);
+    assert.equal(body.shared,false);assert.equal(body.r2,false);assert.equal(body.replacement_filter,true);assert.equal(body.validated_backends,true);
+    assert.equal(body.nsfw,submissions===2);assert.equal(body.censor_nsfw,submissions!==2);
+    return Response.json({id:jobId},{status:202});
+  }
+  if(url==='https://aihorde.net/api/v2/generate/check/'+jobId){checks++;return Response.json({done:completed,processing:0,queue_position:3,wait_time:15,is_possible:true});}
+  if(url==='https://aihorde.net/api/v2/generate/status/'+jobId){
+    if(init.method==='DELETE'){cancellations++;return Response.json({done:true});}
+    assert.equal(completed,true);return Response.json({done:true,generations:[{state:censored?'censored':'ok',censored,img:fixture.split(',')[1]}]});
+  }
+  throw new Error('Unexpected external URL '+url);
+};
+try{
+  const requestHorde=(route,body)=>req(route,body,{envOverride:hordeEnv});
+  const hordeStart=check(await requestHorde('bootstrap'),200);
+  assert.equal(hordeStart.imageProvider,'horde');assert.equal(hordeStart.imageConfigured,true);assert.equal(hordeStart.aiConfigured,false);
+  check(await requestHorde('image',{prompt:'red jacket'}),400);assert.equal(submissions,0);
+  check(await req('image-status',{}, {envOverride:hordeEnv,auth:false}),401);
+  const queued=check(await requestHorde('image',{prompt:'red jacket',hordeConsent:true}),202);
+  assert.equal(queued.pending,true);assert.equal(queued.usage.image.used,11);
+  assert.equal(check(await requestHorde('bootstrap'),200).imagePending,true);
+  check(await requestHorde('image',{prompt:'duplicate',hordeConsent:true}),202);assert.equal(submissions,1);
+  const pending=check(await requestHorde('image-status',{}),202);assert.equal(pending.position,3);
+  completed=true;const scene=check(await requestHorde('image-status',{}),200);
+  assert.equal(scene.image,fixture);assert.equal(scene.scene,'red jacket');assert.equal(scene.saved,true);
+  const loaded=check(await requestHorde('bootstrap'),200);assert.equal(loaded.image,fixture);assert.equal(loaded.reference,fixture);assert.equal(loaded.imagePending,false);assert.equal(loaded.usage.image.used,11);
+  completed=false;check(await requestHorde('image',{prompt:'portrait in an evening dress',hordeConsent:true,mature:true}),202);
+  check(await requestHorde('image-cancel',{}),200);assert.equal(cancellations,1);check(await requestHorde('image-status',{}),410);
+  check(await requestHorde('image',{prompt:'another portrait',hordeConsent:true}),202);completed=true;censored=true;
+  check(await requestHorde('image-status',{}),422);assert.equal(check(await requestHorde('bootstrap'),200).scene,'red jacket');
+  failSubmit=true;check(await requestHorde('image',{prompt:'green jacket',hordeConsent:true}),429);assert.equal(check(await requestHorde('bootstrap'),200).imagePending,false);
+  assert.equal(submissions,3);assert.equal(checks,3);
+}finally{globalThis.fetch=actualFetch;}
 const logout=await req('logout',{});check(logout,200);assert.match(logout.cookie,/Max-Age=0/);
 authCookie='';check(await req('bootstrap'),401);
 check(await req('session',undefined,{envOverride:{}}),503);
 const staticRes=await worker.fetch(new Request('https://ani.test/'),{ASSETS:{fetch:async()=>new Response('Ani static site')}},{});
 assert.equal(await staticRes.text(),'Ani static site');
-console.log('PASS: authentication, origin checks, reference validation, image multipart, persisted chat/memory/scene, chat quota, uncapped image usage, resets and logout cookies.');
+console.log('PASS: authentication, origin checks, reference validation, Cloudflare multipart, AI Horde queue, persistence, cancellation, censored-result rejection, chat quota, uncapped image usage, resets and logout cookies.');

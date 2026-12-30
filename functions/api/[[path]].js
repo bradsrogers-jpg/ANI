@@ -1,5 +1,8 @@
 const CHAT_MODEL = "@cf/google/gemma-4-26b-a4b-it";
 const IMAGE_MODEL = "@cf/black-forest-labs/flux-2-klein-4b";
+const HORDE_MODEL = "AlbedoBase XL (SDXL)";
+const HORDE_URL = "https://aihorde.net/api/v2";
+const JOB_TTL = 11 * 60 * 1000;
 const COOKIE = "ani_session";
 const SESSION_SECONDS = 7 * 24 * 60 * 60;
 const MAX_REF = 650000;
@@ -175,11 +178,22 @@ function parseReply(raw,oldMemory){
   return {reply:bounded(parsed.reply,3000)||"I'm here.",memory:typeof parsed.memory==="string"?bounded(parsed.memory,2500):oldMemory,scene:bounded(parsed.scene,900)};
 }
 const history=async(db,limit)=>(await db.prepare("SELECT id,role,content,created_at FROM messages ORDER BY id DESC LIMIT ?").bind(limit).all()).results.reverse();
+const imageProvider=env=>env.ANI_IMAGE_PROVIDER==="cloudflare"?"cloudflare":"horde";
+const validJobId=id=>typeof id==="string"&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id);
+const clearJob=(db,raw)=>db.prepare("DELETE FROM state WHERE key='image_job' AND value=?").bind(raw);
+async function currentJob(db){
+  const raw=await getState(db,"image_job");
+  if(!raw)return null;
+  let job;try{job=JSON.parse(raw);}catch{}
+  if(!job||!Number.isFinite(job.startedAt)||Date.now()-job.startedAt>JOB_TTL){await clearJob(db,raw).run();return null;}
+  return {raw,job};
+}
 async function bootstrap(env){
-  const [reference,image,memory,personality,scene,messages,limits]=await Promise.all([
-    getState(env.DB,"reference"),getState(env.DB,"image"),getState(env.DB,"memory"),getState(env.DB,"personality"),getState(env.DB,"scene"),history(env.DB,80),usage(env)
+  const [reference,image,memory,personality,scene,messages,limits,pending]=await Promise.all([
+    getState(env.DB,"reference"),getState(env.DB,"image"),getState(env.DB,"memory"),getState(env.DB,"personality"),getState(env.DB,"scene"),history(env.DB,80),usage(env),currentJob(env.DB)
   ]);
-  return output({reference,image,memory,personality,scene,messages,usage:limits,aiConfigured:!!env.AI});
+  const provider=imageProvider(env);
+  return output({reference,image,memory,personality,scene,messages,usage:limits,aiConfigured:!!env.AI,imageProvider:provider,imageConfigured:provider==="horde"||!!env.AI,imagePending:!!pending});
 }
 async function chat(request,env){
   if(!env.AI)return fail("Add the Workers AI binding named AI, then redeploy.",503);
@@ -212,12 +226,104 @@ async function chat(request,env){
   ]);
   return output({...parsed,usage:await usage(env)});
 }
+class HordeError extends Error {
+  constructor(status){super("AI Horde request failed");this.status=status;}
+}
+async function hordeRequest(env,path,method="GET",body){
+  const headers={apikey:bounded(env.ANI_HORDE_API_KEY,256)||"0000000000","Client-Agent":"Ani:1.0:github.com/bradsrogers-jpg/ANI",Accept:"application/json"};
+  if(body!==undefined)headers["Content-Type"]="application/json";
+  let response;
+  try{response=await fetch(HORDE_URL+path,{method,headers,body:body===undefined?undefined:JSON.stringify(body),redirect:"error",signal:AbortSignal.timeout(20000)});}
+  catch{throw new HordeError(503);}
+  if(!response.ok)throw new HordeError(response.status);
+  try{return await response.json();}catch{throw new HordeError(502);}
+}
+function hordeFailure(error){
+  const code=error?.status;
+  if(code===401)return fail("AI Horde did not accept the API key. Check ANI_HORDE_API_KEY or use the anonymous free tier.",503);
+  if(code===403||code===400)return fail("AI Horde declined this image request. Check its content rules, model availability and account limits.",400);
+  if(code===429)return fail("AI Horde's request queue is busy. Wait a little before trying again.",429);
+  if(code===404||code===410)return fail("The AI Horde job expired. Try a new scene.",410);
+  return fail("AI Horde is temporarily unavailable. Try again later.",503);
+}
+function pendingImage(extra={}){return output({pending:true,...extra},202);}
+async function cancelHorde(env,id){
+  if(!validJobId(id))return false;
+  try{await hordeRequest(env,"/generate/status/"+id,"DELETE");return true;}catch{return false;}
+}
+async function startHorde(env,data,scene,reference){
+  if(data.hordeConsent!==true)return fail("Confirm that your reference is a fictional adult and agree to AI Horde's terms and volunteer processing before generating.");
+  if(await currentJob(env.DB))return pendingImage({message:"An image is already queued. Resuming it."});
+  const job={startedAt:Date.now(),nonce:crypto.randomUUID(),id:null,scene};
+  const claim=JSON.stringify(job);
+  const row=await env.DB.prepare("INSERT INTO state(key,value) SELECT 'image_job',? WHERE EXISTS (SELECT 1 FROM state WHERE key='reference' AND value=?) ON CONFLICT(key) DO NOTHING RETURNING value").bind(claim,reference).first();
+  if(!row)return fail("An image is already queued or the reference changed. Please try again.",409);
+  let id,activeRaw=claim;
+  try{
+    const reply=await hordeRequest(env,"/generate/async","POST",{
+      prompt:"Natural photographic portrait of the same original fictional adult character in the reference image. Preserve her recognizable facial features, hairstyle and body proportions unless a change is requested. "+scene,
+      params:{width:512,height:768,steps:24,n:1,sampler_name:"k_euler_a",cfg_scale:6.5,denoising_strength:.65,clip_skip:1,karras:true},
+      models:[bounded(env.ANI_HORDE_MODEL,200)||HORDE_MODEL],source_image:reference.split(",",2)[1],source_processing:"img2img",
+      shared:false,r2:false,replacement_filter:true,validated_backends:true,slow_workers:true,allow_downgrade:true,
+      nsfw:data.mature===true,censor_nsfw:data.mature!==true
+    });
+    id=reply?.id;if(!validJobId(id))throw new HordeError(502);
+    job.id=id;
+    const updated=await env.DB.prepare("UPDATE state SET value=?,updated_at=CURRENT_TIMESTAMP WHERE key='image_job' AND value=? RETURNING value").bind(JSON.stringify(job),claim).first();
+    if(!updated){await cancelHorde(env,id);return fail("Image request cancelled or reference changed.",409);}
+    activeRaw=updated.value;
+    await reserve(env,"image");
+    return pendingImage({message:"Queued with AI Horde. Waiting for a volunteer worker.",usage:await usage(env)});
+  }catch(e){
+    await clearJob(env.DB,activeRaw).run();
+    if(id)await cancelHorde(env,id);
+    if(e instanceof HordeError)return hordeFailure(e);
+    throw e;
+  }
+}
+async function hordeStatus(env){
+  const active=await currentJob(env.DB);
+  if(!active)return fail("No image request is queued. Generate a new scene.",410);
+  const {raw,job}=active;
+  if(!validJobId(job.id))return pendingImage({message:"Submitting your image request…"});
+  let status;
+  try{
+    status=await hordeRequest(env,"/generate/check/"+job.id);
+    if(!status.done&&!status.faulted){
+      const position=Number.isFinite(status.queue_position)?Math.max(0,status.queue_position):null;
+      const wait=Number.isFinite(status.wait_time)?Math.max(0,Math.round(status.wait_time)):null;
+      return pendingImage({message:status.is_possible===false?"Waiting for a compatible volunteer worker…":status.processing>0?"AI Horde is creating your image…":"Queued with AI Horde…",position,wait});
+    }
+    if(status.faulted){await clearJob(env.DB,raw).run();return fail("AI Horde could not finish the request. Try again later.",502);}
+    status=await hordeRequest(env,"/generate/status/"+job.id);
+  }catch(e){
+    if(e.status===429||e.status===503||e.status===502)return pendingImage({message:"AI Horde is busy. Checking again shortly…"});
+    await clearJob(env.DB,raw).run();return hordeFailure(e);
+  }
+  const generated=status.generations?.find(g=>g.state==="ok"&&!g.censored&&!g.gen_metadata?.some(m=>m.type==="censorship"));
+  if(!generated){await clearJob(env.DB,raw).run();return fail("AI Horde did not return an accepted image. The reference and existing scene are unchanged.",422);}
+  let dataURL;try{dataURL=resultImage(generated.img);}catch{await clearJob(env.DB,raw).run();return fail("AI Horde returned an unsupported image response. The reference is unchanged.",502);}
+  const saved=dataURL.length<=MAX_IMAGE;
+  // Only commit a result if this exact job is still active, even during a concurrent reset or reference replacement.
+  const write=(key,value)=>env.DB.prepare("INSERT INTO state(key,value) SELECT ?,? WHERE EXISTS (SELECT 1 FROM state WHERE key='image_job' AND value=?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=CURRENT_TIMESTAMP").bind(key,value,raw);
+  const result=await env.DB.batch([write("scene",job.scene),saved?write("image",dataURL):env.DB.prepare("DELETE FROM state WHERE key='image' AND EXISTS (SELECT 1 FROM state WHERE key='image_job' AND value=?)").bind(raw),clearJob(env.DB,raw)]);
+  const removed=result.at(-1)?.meta?.changes??result.at(-1)?.changes;
+  if(removed===0)return fail("The image request was cancelled or already completed. Refresh the scene.",409);
+  return output({image:dataURL,scene:job.scene,saved,usage:await usage(env)});
+}
+async function stopHorde(env){
+  const active=await currentJob(env.DB);
+  let remoteCancelled=false;
+  if(active){await clearJob(env.DB,active.raw).run();remoteCancelled=await cancelHorde(env,active.job.id);}
+  return output({ok:true,remoteCancelled});
+}
 async function image(request,env){
-  if(!env.AI)return fail("Add the Workers AI binding named AI, then redeploy.",503);
   const data=await readJSON(request),scene=bounded(data.prompt,900);
   if(!scene)return fail("Enter a scene description.");
   const reference=await getState(env.DB,"reference"),bytes=referenceData(reference);
   if(!bytes)return fail("Upload Ani's permanent reference photo first.");
+  if(imageProvider(env)==="horde")return await startHorde(env,data,scene,reference);
+  if(!env.AI)return fail("Add the Workers AI binding named AI, then redeploy.",503);
   await reserve(env,"image");
   const form=new FormData();
   form.append("input_image_0",new Blob([bytes],{type:"image/jpeg"}),"reference.jpg");
@@ -257,10 +363,12 @@ export async function onRequest({request,env}){
     if(route==="bootstrap"&&method==="GET")return await bootstrap(env);
     if(route==="chat"&&method==="POST")return await chat(request,env);
     if(route==="image"&&method==="POST")return await image(request,env);
+    if(route==="image-status"&&method==="POST")return await hordeStatus(env);
+    if(route==="image-cancel"&&method==="POST")return await stopHorde(env);
     if(route==="reference"&&method==="POST"){
       const body=await readJSON(request,MAX_REF+4096);
       if(!referenceData(body.image))return fail("Reference must be a valid JPEG under 512 × 512 pixels. Choose a photo using the app.");
-      await env.DB.batch([stateWrite(env.DB,"reference",body.image),env.DB.prepare("DELETE FROM state WHERE key IN ('image','scene')")]);
+      await env.DB.batch([stateWrite(env.DB,"reference",body.image),env.DB.prepare("DELETE FROM state WHERE key IN ('image','scene','image_job')")]);
       return output({ok:true,reference:body.image});
     }
     if(route==="settings"&&method==="POST"){
@@ -268,11 +376,11 @@ export async function onRequest({request,env}){
       await env.DB.batch([stateWrite(env.DB,"memory",memory),stateWrite(env.DB,"personality",personality)]);
       return output({ok:true,memory,personality});
     }
-    if(route==="reset-scene"&&method==="POST"){await env.DB.prepare("DELETE FROM state WHERE key IN ('image','scene')").run();return output({ok:true});}
+    if(route==="reset-scene"&&method==="POST"){await env.DB.prepare("DELETE FROM state WHERE key IN ('image','scene','image_job')").run();return output({ok:true});}
     if(route==="clear"&&method==="POST"){
       const data=await readJSON(request);
       if(data.confirm!=="CLEAR")return fail("Confirm before clearing conversation history.");
-      await env.DB.batch([env.DB.prepare("DELETE FROM messages"),env.DB.prepare("DELETE FROM state WHERE key IN ('memory','image','scene')")]);return output({ok:true});
+      await env.DB.batch([env.DB.prepare("DELETE FROM messages"),env.DB.prepare("DELETE FROM state WHERE key IN ('memory','image','scene','image_job')")]);return output({ok:true});
     }
     return fail("Not found.",404);
   }catch(e){
