@@ -212,24 +212,32 @@ async function image(request,env){
   if(!env.AI)return fail("Add the Workers AI binding named AI, then redeploy.",503);
   const data=await readJSON(request),scene=bounded(data.prompt,900);
   if(!scene)return fail("Enter a scene description.");
+  const reference=await getState(env.DB,"reference"),bytes=referenceData(reference);
+  if(!bytes)return fail("Upload Ani's permanent reference photo first.");
   if(!await reserve(env,"image"))return fail("Daily image limit reached. Try again tomorrow (UTC).",429);
-
-  // External free endpoint (Pollinations) - more permissive
-  const prompt = encodeURIComponent(scene + ", high quality, detailed, same character");
-  const url = `https://image.pollinations.ai/prompt/${prompt}?width=512&height=768&nologo=true&model=flux`;
-  let resp;
-  try {
-    resp = await fetch(url);
-    if (!resp.ok) throw new Error("External service returned " + resp.status);
-  } catch (e) {
-    return fail("Image generation failed: " + e.message, 502);
-  }
-  const buffer = await resp.arrayBuffer();
-  const bytesOut = new Uint8Array(buffer);
-  let binary = "";
-  for (let i = 0; i < bytesOut.length; i++) binary += String.fromCharCode(bytesOut[i]);
-  const dataURL = "data:image/jpeg;base64," + btoa(binary);
-
+  const form=new FormData();
+  form.append("input_image_0",new Blob([bytes],{type:"image/jpeg"}),"reference.jpg");
+  form.append("prompt",[
+    "Edit image 0 according to this specific visual instruction: "+scene,
+    "Image 0 is the permanent identity reference. The result shows the same adult character, with the same recognizable face, facial features and body proportions. Match the reference hairstyle unless a hairstyle change is requested.",
+    "Match every specified visual detail closely, including colors, clothing, pose, expression, setting and framing. Preserve the reference's unspecified visual details wherever compatible with the requested edit. The requested changes take precedence over those details in the reference.",
+    "A coherent, natural-looking, tasteful photograph with a consistent identity and clean composition. Fully clothed or appropriately covered as requested. Soft lighting, elegant styling, appropriate for general audiences. Follow the requested outfit style, color, fabric and cut."
+  ].join("\n"));
+  form.append("guidance","4.5");
+  form.append("width","512");form.append("height","768");
+  const multipart=new Response(form);
+  let modelResult;
+  try{modelResult=await env.AI.run(env.ANI_IMAGE_MODEL||IMAGE_MODEL,{multipart:{body:multipart.body,contentType:multipart.headers.get("Content-Type")}});}
+  catch(e){return aiFailure("Image generation",e);}
+  let dataURL;
+  try{dataURL=resultImage(modelResult);}catch{return fail("Image model returned an unsupported image response. The saved reference is unchanged.",502);}
+  const saved=dataURL.length<=MAX_IMAGE;
+  const updates=[stateWrite(env.DB,"scene",scene)];
+  if(saved)updates.push(stateWrite(env.DB,"image",dataURL));
+  else updates.push(env.DB.prepare("DELETE FROM state WHERE key='image'"));
+  await env.DB.batch(updates);
+  return output({image:dataURL,scene,saved,usage:await usage(env)});
+}
   const saved=dataURL.length<=MAX_IMAGE;
   const updates=[stateWrite(env.DB,"scene",scene)];
   if(saved)updates.push(stateWrite(env.DB,"image",dataURL));
