@@ -20,7 +20,15 @@ function output(value,status=200,extra={}) {
 }
 function fail(message,status=400){return output({error:message},status);}
 function cookie(value,age){return COOKIE+"="+value+"; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age="+age;}
-function configReady(env){return typeof env.ANI_PASSWORD==="string"&&env.ANI_PASSWORD.length>=12&&typeof env.ANI_SESSION_SECRET==="string"&&env.ANI_SESSION_SECRET.length>=32&&!!env.DB;}
+function configurationIssues(env){
+  const issues=[];
+  if(!env.DB)issues.push("DB binding is missing from the active deployment");
+  if(typeof env.ANI_PASSWORD!=="string"||!env.ANI_PASSWORD)issues.push("ANI_PASSWORD secret is missing from the active deployment");
+  else if(env.ANI_PASSWORD.length<12)issues.push("ANI_PASSWORD must contain at least 12 characters");
+  if(typeof env.ANI_SESSION_SECRET!=="string"||!env.ANI_SESSION_SECRET)issues.push("ANI_SESSION_SECRET secret is missing from the active deployment");
+  else if(env.ANI_SESSION_SECRET.length<32)issues.push("ANI_SESSION_SECRET must contain at least 32 characters");
+  return issues;
+}
 async function signature(value,secret){
   const key=await crypto.subtle.importKey("raw",enc.encode(secret),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
   return hex(await crypto.subtle.sign("HMAC",key,enc.encode(value)));
@@ -188,7 +196,8 @@ export async function onRequest({request,env}){
     const method=request.method;
     if(!["GET","POST"].includes(method))return fail("Method not allowed.",405);
     if(method==="POST"&&!allowedOrigin(request))return fail("Cross-origin requests are blocked.",403);
-    if(!configReady(env))return fail("Setup incomplete: bind DB and add ANI_PASSWORD (12+ characters) and ANI_SESSION_SECRET (32+ characters).",503);
+    const issues=configurationIssues(env);
+    if(issues.length)return fail("Setup incomplete: "+issues.join("; ")+".",503);
     if(route==="login"&&method==="POST")return await login(request,env);
     if(route==="session"&&method==="GET")return output({authenticated:await validSession(request,env)});
     if(!await validSession(request,env))return fail("Sign in to use Ani.",401);
