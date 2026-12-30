@@ -26,7 +26,7 @@ async function api(path,body){
   return data;
 }
 function updateControls(){
-  $("generate").disabled=imageBusy||referenceBusy||settingsBusy||!state.reference||!state.aiConfigured||state.usage?.image.used>=state.usage?.image.limit;
+  $("generate").disabled=imageBusy||referenceBusy||settingsBusy||!state.reference||!state.aiConfigured;
   $("reset-look").disabled=imageBusy||referenceBusy||settingsBusy||!state.reference;
   $("send").disabled=chatBusy||settingsBusy||!state.aiConfigured||state.usage?.chat.used>=state.usage?.chat.limit;
   $("message").disabled=chatBusy;
@@ -34,7 +34,7 @@ function updateControls(){
   $("reference-file").disabled=referenceBusy||imageBusy||settingsBusy;
   $("save-settings").disabled=settingsBusy||chatBusy;
   $("clear-history").disabled=settingsBusy||chatBusy||imageBusy||referenceBusy;
-  if(state.usage){$("image-count").textContent=state.usage.image.used+" / "+state.usage.image.limit+" today";$("chat-count").textContent=state.usage.chat.used+" / "+state.usage.chat.limit+" messages today";}
+  if(state.usage){$("image-count").textContent=state.usage.image.used+" images today";$("chat-count").textContent=state.usage.chat.used+" / "+state.usage.chat.limit+" messages today";}
   else {$("image-count").textContent="";$("chat-count").textContent="";}
   $("read-aloud").disabled=!synth||!state.messages.some(m=>m.role==="assistant");
 }

@@ -48,7 +48,13 @@ const generated=check(await req('image',{prompt:first.scene}),200);assert.equal(
 const persisted=check(await req('bootstrap'),200);assert.equal(persisted.reference,fixture);assert.equal(persisted.image,fixture);assert.equal(persisted.messages.length,2);assert.equal(persisted.memory,'The user likes red.');
 check(await req('chat',{message:'Hello again'}),200);assert.match(chatInputs[1][0].content,/likes red/);assert.equal(chatInputs[1][1].role,'user');
 check(await req('chat',{message:'Over the quota'}),429);assert.equal(chatCalls,2);
-check(await req('image',{prompt:'blue dress at park'}),200);check(await req('image',{prompt:'third scene'}),429);assert.equal(imageCalls,2);
+for(let i=2;i<=10;i++){
+  const image=check(await req('image',{prompt:`Scene ${i}`}),200);
+  assert.equal(image.usage.image.used,i);
+  assert.equal(image.usage.image.limit,null);
+}
+assert.equal(imageCalls,10);
+assert.equal(check(await req('bootstrap'),200).usage.image.used,10);
 check(await req('reset-scene',{}),200);assert.equal(check(await req('bootstrap'),200).reference,fixture);assert.equal(check(await req('bootstrap'),200).image,'');
 check(await req('clear',{confirm:'no'}),400);check(await req('clear',{confirm:'CLEAR'}),200);
 const cleared=check(await req('bootstrap'),200);assert.equal(cleared.memory,'');assert.equal(cleared.messages.length,0);assert.equal(cleared.reference,fixture);assert.equal(cleared.personality,'Casual');
@@ -57,4 +63,4 @@ authCookie='';check(await req('bootstrap'),401);
 check(await req('session',undefined,{envOverride:{}}),503);
 const staticRes=await worker.fetch(new Request('https://ani.test/'),{ASSETS:{fetch:async()=>new Response('Ani static site')}},{});
 assert.equal(await staticRes.text(),'Ani static site');
-console.log('PASS: authentication, origin checks, reference validation, image multipart, persisted chat/memory/scene, quotas, resets and logout cookies.');
+console.log('PASS: authentication, origin checks, reference validation, image multipart, persisted chat/memory/scene, chat quota, uncapped image usage, resets and logout cookies.');

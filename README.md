@@ -78,7 +78,7 @@ The project defaults to these Cloudflare-hosted models:
 - Conversation: `@cf/meta/llama-3.1-8b-instruct`
 - Reference-based image generation/editing: `@cf/black-forest-labs/flux-2-klein-4b`
 - Output image size: 512 × 768 pixels.
-- App limits: up to **40 chat requests and 8 image requests per UTC day**. The counters reserve a use before each AI call, including a failed AI call. This reduces accidental overspending but is not a dollar-based spending cap.
+- App limits: **40 chat requests per UTC day by default, with no app-imposed daily image cap**. The counters track a use before each AI call, including failed calls. Image generation remains subject to Cloudflare’s allowance, model limits, and any applicable charges; the app does not enforce a dollar-based spending cap.
 
 Keep the Cloudflare **Workers Free** plan to avoid paid compute charges; its available AI allowance, model eligibility and request volume are governed by Cloudflare. If your free allotment is exhausted, the app may stop generating until the next reset. Other Cloudflare account usage can consume the same allowance.
 
@@ -87,11 +87,10 @@ The following are optional **nonsecret** environment variables if you need diffe
 | Variable | Default |
 |---|---|
 | `ANI_DAILY_CHAT_LIMIT` | `40` |
-| `ANI_DAILY_IMAGE_LIMIT` | `8` |
 | `ANI_CHAT_MODEL` | `@cf/meta/llama-3.1-8b-instruct` |
 | `ANI_IMAGE_MODEL` | `@cf/black-forest-labs/flux-2-klein-4b` |
 
-Only substitute a compatible model: the chat endpoint expects a text response or a chat-completion response; the image endpoint expects multipart reference-image editing and a base64 image response. Do not switch automatically to a model that requires paid billing.
+`ANI_DAILY_IMAGE_LIMIT` is no longer used. Only substitute a compatible model: the chat endpoint expects a text response or a chat-completion response; the image endpoint expects multipart reference-image editing and a base64 image response. Do not switch automatically to a model that requires paid billing.
 
 ## Privacy and limitations
 
@@ -111,7 +110,7 @@ Only substitute a compatible model: the chat endpoint expects a text response or
 - **AI setup required:** Add the Workers AI binding named exactly `AI` and redeploy.
 - **API returns 404:** Check that the repository root contains `worker.js`, `wrangler.toml`, and `functions/api/[[path]].js`, and use the correct deployment command. Deploy using the Worker Git integration and the specified Wrangler configuration.
 - **Request failed:** Check Worker logs and current Workers AI model availability. The supplied backend contains no automatic switch to a paid provider.
-- **Daily limit reached:** Wait until the next UTC day. The Cloudflare account may hit its own free allocation before the app counter does.
+- **Daily limit reached:** The app’s chat limit resets at the next UTC day. Image generation has no app-imposed daily limit, but Cloudflare may still restrict either feature when its own allowance is exhausted.
 - **Reference won't load:** Choose a JPEG or PNG from your device, preferably a well-lit, clear portrait.
 
 ## Validation

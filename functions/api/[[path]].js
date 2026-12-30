@@ -104,9 +104,9 @@ const getState=async(db,key)=>(await db.prepare("SELECT value FROM state WHERE k
 const stateWrite=(db,key,value)=>db.prepare("INSERT INTO state(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=CURRENT_TIMESTAMP").bind(key,value);
 async function putState(db,key,value){await stateWrite(db,key,value).run();}
 function quota(env,kind){
-  const defaults={chat:40,image:8}, names={chat:"ANI_DAILY_CHAT_LIMIT",image:"ANI_DAILY_IMAGE_LIMIT"};
-  const parsed=Number(env[names[kind]] ?? defaults[kind]);
-  return Number.isInteger(parsed)&&parsed>=0?Math.min(parsed,250):defaults[kind];
+  if(kind==="image")return null; // No app-imposed image cap; Cloudflare limits still apply.
+  const parsed=Number(env.ANI_DAILY_CHAT_LIMIT ?? 40);
+  return Number.isInteger(parsed)&&parsed>=0?Math.min(parsed,250):40;
 }
 const day=()=>new Date().toISOString().slice(0,10);
 async function usage(env){
@@ -116,6 +116,10 @@ async function usage(env){
 }
 async function reserve(env,kind){
   const limit=quota(env,kind);if(limit===0)return false;
+  if(limit===null){
+    await env.DB.prepare("INSERT INTO daily_usage(day,kind,count) VALUES(?,?,1) ON CONFLICT(day,kind) DO UPDATE SET count=count+1").bind(day(),kind).run();
+    return true;
+  }
   const row=await env.DB.prepare("INSERT INTO daily_usage(day,kind,count) VALUES(?,?,1) ON CONFLICT(day,kind) DO UPDATE SET count=count+1 WHERE count<? RETURNING count").bind(day(),kind,limit).first();
   return !!row;
 }
@@ -214,7 +218,7 @@ async function image(request,env){
   if(!scene)return fail("Enter a scene description.");
   const reference=await getState(env.DB,"reference"),bytes=referenceData(reference);
   if(!bytes)return fail("Upload Ani's permanent reference photo first.");
-  if(!await reserve(env,"image"))return fail("Daily image limit reached. Try again tomorrow (UTC).",429);
+  await reserve(env,"image");
   const form=new FormData();
   form.append("input_image_0",new Blob([bytes],{type:"image/jpeg"}),"reference.jpg");
   form.append("prompt",[
