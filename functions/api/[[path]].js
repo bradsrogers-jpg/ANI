@@ -1,4 +1,4 @@
-const CHAT_MODEL = "@cf/meta/llama-3.1-8b-instruct";
+const CHAT_MODEL = "@cf/google/gemma-4-26b-a4b-it";
 const IMAGE_MODEL = "@cf/black-forest-labs/flux-2-klein-4b";
 const COOKIE = "ani_session";
 const SESSION_SECONDS = 7 * 24 * 60 * 60;
@@ -19,6 +19,44 @@ function output(value,status=200,extra={}) {
   return new Response(JSON.stringify(value),{status,headers:{...baseHeaders,"Content-Type":"application/json; charset=utf-8",...extra}});
 }
 function fail(message,status=400){return output({error:message},status);}
+const AI_FAILURES = {
+  5007: [502,"The configured model was not found"],
+  5004: [400,"The model rejected the input data"],
+  3039: [502,"The selected model is missing required files"],
+  3003: [400,"The model rejected incomplete request data"],
+  5018: [503,"Your Cloudflare account cannot access this model"],
+  5016: [403,"Cloudflare requires acceptance of the model's terms"],
+  3023: [503,"Workers AI is unavailable for this Cloudflare account"],
+  3041: [503,"Your Cloudflare account cannot access this model"],
+  5035: [503,"This model requires a paid Workers plan; no paid fallback was used"],
+  5019: [502,"The model rejected the SDK version"],
+  5005: [502,"The selected model does not support the requested inference type"],
+  3042: [502,"The configured model ID is invalid"],
+  5028: [502,"The configured model has been retired"],
+  3006: [413,"The model input exceeds its size limit"],
+  3007: [504,"The model timed out"],
+  3008: [504,"The model request was aborted"],
+  3036: [429,"Your Cloudflare free AI allowance is exhausted"],
+  3040: [429,"The model is temporarily at capacity"]
+};
+function aiFailure(kind, err) {
+  const raw = String(err?.message || err || "");
+  const direct = String(err?.code || "");
+  const known = Object.keys(AI_FAILURES);
+  const code = known.includes(direct) ? direct : raw.match(new RegExp("\\b("+known.join("|")+")\\b"))?.[1];
+  let status=502, reason="Workers AI failed before returning a usable result";
+  if(code){[status,reason]=AI_FAILURES[code];}
+  else if(/deprecated|retired|no such model|model not found|invalid model/i.test(raw))reason="The configured model is unavailable or retired";
+  else if(/paid plan|payment required|billing method/i.test(raw)){status=503;reason="This model requires paid access; no paid fallback was used";}
+  else if(/quota|rate.limit|neurons|capacity|429/i.test(raw)){status=429;reason="Cloudflare AI quota or capacity limit reached";}
+  else if(/multipart|invalid data|invalid input|validation|bad request|schema/i.test(raw)){status=400;reason="The model rejected the request format";}
+  else if(/timeout|timed out/i.test(raw)){status=504;reason="The model timed out";}
+  else if(/forbidden|not allowed|403/i.test(raw)){status=503;reason="The account does not have access to this model";}
+  console.warn("Ani Workers AI failure:",kind,code||"unclassified");
+  // Deliberately never return or log raw AI exceptions, prompts, secrets, or image bytes.
+  return fail(kind+" failed: "+reason+(code?" (Cloudflare code "+code+")":"")+".",status);
+}
+
 function cookie(value,age){return COOKIE+"="+value+"; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age="+age;}
 function configurationIssues(env){
   const issues=[];
@@ -158,9 +196,11 @@ async function chat(request,env){
     "Last scene: "+(currentScene||"No scene generated yet.")
   ].join("\n");
   const messages=[{role:"system",content:system},...previous.map(r=>({role:r.role,content:bounded(r.content,1400)})),{role:"user",content:message}];
-  const result=await env.AI.run(env.ANI_CHAT_MODEL||CHAT_MODEL,{messages,max_tokens:950,temperature:0.65});
+  let result;
+  try {result=await env.AI.run(env.ANI_CHAT_MODEL||CHAT_MODEL,{messages,max_tokens:950,temperature:0.65});}
+  catch(e){return aiFailure("Chat",e);}
   const raw=result?.response||result?.choices?.[0]?.message?.content;
-  if(typeof raw!=="string"||!raw.trim())throw new Error("CHAT_RESPONSE");
+  if(typeof raw!=="string"||!raw.trim())return fail("Chat model returned no usable text. Please try again.",502);
   const parsed=parseReply(raw,oldMemory);
   await env.DB.batch([
     env.DB.prepare("INSERT INTO messages(role,content) VALUES('user',?)").bind(message),
@@ -181,8 +221,11 @@ async function image(request,env){
   form.append("prompt","Use image 0 as the permanent identity reference for the same original adult fictional character. Preserve her recognizable face, facial features, body proportions, and distinguishing characteristics. Create a new coherent image with the following changes to clothing, expression, pose, framing, lighting or setting. Change only the requested visual details, and keep the result natural and consistent. Do not include captions or logos. Scene: "+scene);
   form.append("width","512");form.append("height","768");
   const multipart=new Response(form);
-  const modelResult=await env.AI.run(env.ANI_IMAGE_MODEL||IMAGE_MODEL,{multipart:{body:multipart.body,contentType:multipart.headers.get("Content-Type")}});
-  const dataURL=resultImage(modelResult);
+  let modelResult;
+  try{modelResult=await env.AI.run(env.ANI_IMAGE_MODEL||IMAGE_MODEL,{multipart:{body:multipart.body,contentType:multipart.headers.get("Content-Type")}});}
+  catch(e){return aiFailure("Image generation",e);}
+  let dataURL;
+  try{dataURL=resultImage(modelResult);}catch{return fail("Image model returned an unsupported image response. The saved reference is unchanged.",502);}
   const saved=dataURL.length<=MAX_IMAGE;
   const updates=[stateWrite(env.DB,"scene",scene)];
   if(saved)updates.push(stateWrite(env.DB,"image",dataURL));
