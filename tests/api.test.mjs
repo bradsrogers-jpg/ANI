@@ -60,12 +60,12 @@ check(await req('clear',{confirm:'no'}),400);check(await req('clear',{confirm:'C
 const cleared=check(await req('bootstrap'),200);assert.equal(cleared.memory,'');assert.equal(cleared.messages.length,0);assert.equal(cleared.reference,fixture);assert.equal(cleared.personality,'Casual');
 // Exercise the default AI Horde path without sending the reference or prompt to any real provider.
 const hordeEnv={...env,ANI_IMAGE_PROVIDER:undefined,AI:undefined};
-const jobId='12345678-1234-4234-8234-123456789abc';let submissions=0,checks=0,cancellations=0,completed=false,censored=false,failSubmit=false;
+const jobId='12345678-1234-4234-8234-123456789abc';let submissions=0,checks=0,cancellations=0,completed=false,censored=false,submitError=null;
 const actualFetch=globalThis.fetch;
 globalThis.fetch=async(url,init)=>{
   assert.equal(init.headers.apikey,'0000000000');assert.ok(init.headers['Client-Agent']);assert.equal(init.redirect,'error');
   if(url==='https://aihorde.net/api/v2/generate/async'){
-    if(failSubmit)return Response.json({message:'busy'},{status:429});
+    if(submitError)return Response.json(submitError.body,{status:submitError.status});
     const body=JSON.parse(init.body);submissions++;
     assert.equal(body.source_image,fixture.split(',')[1]);assert.equal(body.source_processing,'img2img');assert.equal(body.params.n,1);
     assert.equal(body.shared,false);assert.equal(body.r2,false);assert.equal(body.replacement_filter,true);assert.equal(body.validated_backends,true);
@@ -97,7 +97,26 @@ try{
   check(await requestHorde('image-cancel',{}),200);assert.equal(cancellations,1);check(await requestHorde('image-status',{}),410);
   check(await requestHorde('image',{prompt:'another portrait',hordeConsent:true}),202);completed=true;censored=true;
   check(await requestHorde('image-status',{}),422);assert.equal(check(await requestHorde('bootstrap'),200).scene,'red jacket');
-  failSubmit=true;check(await requestHorde('image',{prompt:'green jacket',hordeConsent:true}),429);assert.equal(check(await requestHorde('bootstrap'),200).imagePending,false);
+  submitError={status:429,body:{message:'busy',rc:'TooManyPrompts'}};
+  assert.match(check(await requestHorde('image',{prompt:'green jacket',hordeConsent:true}),429).error,/TooManyPrompts/);
+  const errors=[
+    [403,'UntrustedUnsafeIP',503,/outbound network/],
+    [403,'AnonForbidden',503,/account key/],
+    [403,'KudosUpfront',429,/kudos/],
+    [400,'ImageValidationFailed',400,/reference image/],
+    [400,'UnsupportedModel',503,/model/],
+    [400,'CorruptPrompt',422,/content rules/]
+  ];
+  for(const [upstream,rc,http,pattern] of errors){
+    submitError={status:upstream,body:{rc,message:'sensitive-provider-echo'}};
+    const rejected=check(await requestHorde('image',{prompt:'ordinary green dress',hordeConsent:true}),http);
+    assert.match(rejected.error,pattern);assert.ok(rejected.error.includes(rc));assert.doesNotMatch(rejected.error,/sensitive-provider-echo/);
+    assert.equal(check(await requestHorde('bootstrap'),200).imagePending,false);
+  }
+  submitError={status:400,body:{errors:{params:'sensitive-echo',sensitive:'private-value'}}};
+  const rejected=check(await requestHorde('image',{prompt:'ordinary red dress',hordeConsent:true}),400);
+  assert.match(rejected.error,/fields: params/);assert.doesNotMatch(rejected.error,/sensitive|private-value/);
+  assert.equal(check(await requestHorde('bootstrap'),200).imagePending,false);
   assert.equal(submissions,3);assert.equal(checks,3);
 }finally{globalThis.fetch=actualFetch;}
 const logout=await req('logout',{});check(logout,200);assert.match(logout.cookie,/Max-Age=0/);

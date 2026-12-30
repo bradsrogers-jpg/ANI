@@ -227,7 +227,15 @@ async function chat(request,env){
   return output({...parsed,usage:await usage(env)});
 }
 class HordeError extends Error {
-  constructor(status){super("AI Horde request failed");this.status=status;}
+  constructor(status,details){
+    super("AI Horde request failed");this.status=status;
+    // The provider can echo prompts and other request data in its error body.
+    // Keep only a machine-readable return code and known validation field names.
+    const rc=details?.rc;
+    this.providerCode=typeof rc==="string"&&/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(rc)?rc:"";
+    const allowed=new Set(["prompt","params","models","source_image","source_processing","source_mask","nsfw","censor_nsfw","apikey","Client-Agent","width","height","steps","sampler_name","cfg_scale","denoising_strength","clip_skip","karras","r2","shared","allow_downgrade"]);
+    this.validationFields=details?.errors&&typeof details.errors==="object"?Object.keys(details.errors).filter(k=>allowed.has(k)):[];
+  }
 }
 async function hordeRequest(env,path,method="GET",body){
   const headers={apikey:bounded(env.ANI_HORDE_API_KEY,256)||"0000000000","Client-Agent":"Ani:1.0:github.com/bradsrogers-jpg/ANI",Accept:"application/json"};
@@ -235,16 +243,29 @@ async function hordeRequest(env,path,method="GET",body){
   let response;
   try{response=await fetch(HORDE_URL+path,{method,headers,body:body===undefined?undefined:JSON.stringify(body),redirect:"error",signal:AbortSignal.timeout(20000)});}
   catch{throw new HordeError(503);}
-  if(!response.ok)throw new HordeError(response.status);
+  if(!response.ok){
+    let details;try{details=await response.json();}catch{}
+    throw new HordeError(response.status,details);
+  }
   try{return await response.json();}catch{throw new HordeError(502);}
 }
 function hordeFailure(error){
-  const code=error?.status;
-  if(code===401)return fail("AI Horde did not accept the API key. Check ANI_HORDE_API_KEY or use the anonymous free tier.",503);
-  if(code===403||code===400)return fail("AI Horde declined this image request. Check its content rules, model availability and account limits.",400);
-  if(code===429)return fail("AI Horde's request queue is busy. Wait a little before trying again.",429);
-  if(code===404||code===410)return fail("The AI Horde job expired. Try a new scene.",410);
-  return fail("AI Horde is temporarily unavailable. Try again later.",503);
+  const code=error?.status,rc=error?.providerCode||"";
+  const detail=` (AI Horde HTTP ${code||"unknown"}${rc?", "+rc:""}${error?.validationFields?.length?", fields: "+error.validationFields.join(", "):""})`;
+  const rejected=(message,status=400)=>fail(message+detail,status);
+  if(["CorruptPrompt","Profanity","ContentPolicyViolation","PromptBlocked"].includes(rc))return rejected("AI Horde rejected the request under its content rules. For an ordinary dress or portrait, contact AI Horde about a possible false positive.",422);
+  if(["UntrustedUnsafeIP","UnsafeIP","TimeoutIP","TooManyNewIPs"].includes(rc))return rejected("AI Horde refused or temporarily restricted the Worker’s outbound network. Contact AI Horde support if this persists; the refusal is not necessarily about the scene.",503);
+  if(["AnonForbidden","InvalidAPIKey"].includes(rc)||code===401)return rejected("AI Horde requires a valid account key for this operation. Check the optional ANI_HORDE_API_KEY secret.",503);
+  if(rc==="NotTrusted"||rc==="NotPrivileged")return rejected("AI Horde has restricted this operation to eligible accounts. Contact the provider for help.",403);
+  if(["KudosUpfront","SharedKeyInsufficientKudos"].includes(rc))return rejected("AI Horde requires more generation credits (kudos) for this request. Check the free account balance or try later.",429);
+  if(["NoEligibleWorker","NoValidWorkers","UnsupportedModel","UnexpectedModelName","SourceImageRequiredForModel"].includes(rc))return rejected("AI Horde has no eligible worker for this image model or the model is incompatible with reference editing. Check the current model availability and ANI_HORDE_MODEL setting.",503);
+  if(rc==="ImageValidationFailed"||/^SourceImage/.test(rc))return rejected("AI Horde could not read or accept the reference image. Try uploading a fresh JPEG or PNG portrait of the fictional adult character.");
+  if(["InvalidSize","UnsupportedSampler","TooManySteps","BadClientAgent"].includes(rc)||error?.validationFields?.length)return rejected("AI Horde rejected the request format or generation settings. The diagnostic code identifies the configuration issue.");
+  if(code===403)return rejected("AI Horde denied access to the request. This may be an account or network restriction rather than a content-policy refusal.",403);
+  if(code===400)return rejected("AI Horde declined the request. The provider did not return a specific recognized reason.");
+  if(code===429)return rejected("AI Horde’s request queue is busy. Wait a little before trying again.",429);
+  if(code===404||code===410)return rejected("The AI Horde job expired. Try a new scene.",410);
+  return rejected("AI Horde is temporarily unavailable. Try again later.",503);
 }
 function pendingImage(extra={}){return output({pending:true,...extra},202);}
 async function cancelHorde(env,id){
