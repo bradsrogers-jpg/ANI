@@ -238,13 +238,6 @@ async function image(request,env){
   await env.DB.batch(updates);
   return output({image:dataURL,scene,saved,usage:await usage(env)});
 }
-  const saved=dataURL.length<=MAX_IMAGE;
-  const updates=[stateWrite(env.DB,"scene",scene)];
-  if(saved)updates.push(stateWrite(env.DB,"image",dataURL));
-  else updates.push(env.DB.prepare("DELETE FROM state WHERE key='image'"));
-  await env.DB.batch(updates);
-  return output({image:dataURL,scene,saved,usage:await usage(env)});
-}
 export async function onRequest({request,env}){
   try{
     const route=new URL(request.url).pathname.replace(/^\/api\/?/,"").replace(/\/$/,"")||"session";
@@ -286,4 +279,3 @@ export async function onRequest({request,env}){
     if(/quota|rate.limit|neurons|429|resource limit/i.test(message))return fail("Cloudflare AI usage limit reached or model busy. Try again later.",429);
     return fail("Request could not be completed. Check the Cloudflare bindings, model availability and function logs.",502);
   }
-}
