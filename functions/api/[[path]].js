@@ -1,5 +1,5 @@
 const CHAT_MODEL = "@cf/google/gemma-4-26b-a4b-it";
-const IMAGE_MODEL = "@cf/black-forest-labs/flux-2-klein-4b";
+const IMAGE_MODEL = "@cf/black-forest-labs/flux-2-klein-9b";
 const HORDE_MODEL = "AlbedoBase XL (SDXL)";
 const HORDE_URL = "https://aihorde.net/api/v2";
 const JOB_TTL = 11 * 60 * 1000;
@@ -178,7 +178,7 @@ function parseReply(raw,oldMemory){
   return {reply:bounded(parsed.reply,3000)||"I'm here.",memory:typeof parsed.memory==="string"?bounded(parsed.memory,2500):oldMemory,scene:bounded(parsed.scene,900)};
 }
 const history=async(db,limit)=>(await db.prepare("SELECT id,role,content,created_at FROM messages ORDER BY id DESC LIMIT ?").bind(limit).all()).results.reverse();
-const imageProvider=env=>env.ANI_IMAGE_PROVIDER==="cloudflare"?"cloudflare":"horde";
+const imageProvider=env=>env.ANI_IMAGE_PROVIDER==="horde"?"horde":"cloudflare";
 const validJobId=id=>typeof id==="string"&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id);
 const clearJob=(db,raw)=>db.prepare("DELETE FROM state WHERE key='image_job' AND value=?").bind(raw);
 async function currentJob(db){

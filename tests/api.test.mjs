@@ -13,8 +13,9 @@ class Statement {
 }
 const DB={prepare:sql=>new Statement(sql),async batch(statements){native.exec('BEGIN');try{const result=[];for(const s of statements)result.push(await s.run());native.exec('COMMIT');return result;}catch(e){native.exec('ROLLBACK');throw e;}}};
 let imageCalls=0, chatCalls=0,chatInputs=[];
-const env={DB,ANI_PASSWORD:'a-long-test-password-123',ANI_SESSION_SECRET:'1234567890123456789012345678901234567890',ANI_DAILY_CHAT_LIMIT:'2',ANI_DAILY_IMAGE_LIMIT:'2',ANI_IMAGE_PROVIDER:'cloudflare',AI:{async run(model,input){
+const env={DB,ANI_PASSWORD:'a-long-test-password-123',ANI_SESSION_SECRET:'1234567890123456789012345678901234567890',ANI_DAILY_CHAT_LIMIT:'2',ANI_DAILY_IMAGE_LIMIT:'2',AI:{async run(model,input){
   if(model.includes('flux')){
+    assert.equal(model,'@cf/black-forest-labs/flux-2-klein-9b');
     imageCalls++;const form=await new Response(input.multipart.body,{headers:{'Content-Type':input.multipart.contentType}}).formData();
     assert.equal(form.get('width'),'512');assert.equal(form.get('height'),'768');assert.match(form.get('prompt'),/permanent identity reference/);
     const image=form.get('input_image_0');assert.ok(image instanceof Blob);assert.deepEqual(new Uint8Array(await image.arrayBuffer()),new Uint8Array(Buffer.from(fixture.split(',')[1],'base64')));
@@ -37,7 +38,7 @@ check(await req('login',{password:'incorrect'}),401);
 check(await req('login',{password:env.ANI_PASSWORD},{origin:'https://other.test'}),403);
 const login=await req('login',{password:env.ANI_PASSWORD});check(login,200);assert.match(login.cookie,/HttpOnly/);assert.match(login.cookie,/Secure/);authCookie=login.cookie.split(';')[0];
 assert.equal(check(await req('session'),200).authenticated,true);
-let start=check(await req('bootstrap'),200);assert.equal(start.messages.length,0);assert.equal(start.reference,'');
+let start=check(await req('bootstrap'),200);assert.equal(start.imageProvider,'cloudflare');assert.equal(start.messages.length,0);assert.equal(start.reference,'');
 check(await req('image',{prompt:'red dress'}),400);
 check(await req('reference',{image:'data:image/jpeg;base64,abcd'}),400);
 check(await req('reference',{image:fixture}),200);
@@ -58,8 +59,8 @@ assert.equal(check(await req('bootstrap'),200).usage.image.used,10);
 check(await req('reset-scene',{}),200);assert.equal(check(await req('bootstrap'),200).reference,fixture);assert.equal(check(await req('bootstrap'),200).image,'');
 check(await req('clear',{confirm:'no'}),400);check(await req('clear',{confirm:'CLEAR'}),200);
 const cleared=check(await req('bootstrap'),200);assert.equal(cleared.memory,'');assert.equal(cleared.messages.length,0);assert.equal(cleared.reference,fixture);assert.equal(cleared.personality,'Casual');
-// Exercise the default AI Horde path without sending the reference or prompt to any real provider.
-const hordeEnv={...env,ANI_IMAGE_PROVIDER:undefined,AI:undefined};
+// Exercise the optional AI Horde path without sending the reference or prompt to any real provider.
+const hordeEnv={...env,ANI_IMAGE_PROVIDER:'horde',AI:undefined};
 const jobId='12345678-1234-4234-8234-123456789abc';let submissions=0,checks=0,cancellations=0,completed=false,censored=false,submitError=null;
 const actualFetch=globalThis.fetch;
 globalThis.fetch=async(url,init)=>{
