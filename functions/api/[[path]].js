@@ -220,9 +220,9 @@ async function image(request,env){
   form.append("input_image_0",new Blob([bytes],{type:"image/jpeg"}),"reference.jpg");
   form.append("prompt",[
     "Edit image 0 according to this specific visual instruction: "+scene,
-    "Image 0 is the permanent identity reference. The result shows the same adult character, with the same recognizable face, facial features, hair and body proportions.",
+    "Image 0 is the permanent identity reference. The result shows the same adult character, with the same recognizable face, facial features and body proportions. Match the reference hairstyle unless a hairstyle change is requested.",
     "Match every specified visual detail closely, including colors, clothing, pose, expression, setting and framing. Preserve the reference's unspecified visual details wherever compatible with the requested edit. The requested changes take precedence over those details in the reference.",
-    "A coherent, natural-looking photograph of this character, with ordinary clothing, a consistent identity and a clean composition."
+    "A coherent, natural-looking, non-explicit photograph with a consistent identity and clean composition. Follow the requested outfit style, color, fabric and cut, including casual fashion, athletic wear, eveningwear, beachwear or costumes as appropriate."
   ].join("\n"));
   form.append("guidance","4.5");
   form.append("width","512");form.append("height","768");
